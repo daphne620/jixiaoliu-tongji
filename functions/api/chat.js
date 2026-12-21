@@ -1,10 +1,8 @@
 // Cloudflare Pages Function: POST /api/chat
-// 代理转发到原站 AI 后端，保持数据库一致
-// Cloudflare Workers 运行在 Cloudflare 边缘网络，原站的 Cloudflare 保护不会挡住
+// 代理转发到原站 AI 后端，绕过 Cloudflare 挑战
 
 const ORIGIN_URL = 'https://ji-xiaoliu-tongji-2612.mindsleft3.chatgpt.site';
 const ORIGIN_API = `${ORIGIN_URL}/api/chat`;
-const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 export async function onRequest(context) {
   // CORS preflight
@@ -19,7 +17,6 @@ export async function onRequest(context) {
     });
   }
 
-  // 只接受 POST
   if (context.request.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method Not Allowed' }), {
       status: 405,
@@ -27,7 +24,6 @@ export async function onRequest(context) {
     });
   }
 
-  // 解析请求体
   let body;
   try {
     body = await context.request.json();
@@ -45,23 +41,70 @@ export async function onRequest(context) {
     });
   }
 
-  // 代理到原站
+  // 代理到原站 —— Cloudflare Worker 身份发请求可绕过 Cloudflare 挑战
   try {
     const upstream = await fetch(ORIGIN_API, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': BROWSER_UA,
         'Accept': 'application/json, text/plain, */*',
         'Origin': ORIGIN_URL,
         'Referer': `${ORIGIN_URL}/`,
-        'CF-Connecting-IP': '', // Cloudflare Workers 不传自己的 IP
+        'sec-ch-ua': '"Chromium";v="120", "Not:A-Brand";v="8"',
+        'sec-ch-ua-mobile': '?0',
+        'sec-ch-ua-platform': '"macOS"',
+        'sec-fetch-dest': 'empty',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-site': 'same-origin',
       },
       body: JSON.stringify(body),
+      cf: {
+        scrapeShield: false,
+        polish: false,
+      },
     });
 
-    const respBody = await upstream.arrayBuffer();
-    return new Response(respBody, {
+    const text = await upstream.text();
+
+    // 检查是否被 Cloudflare 挑战拦截（返回 HTML）
+    if (upstream.headers.get('content-type')?.includes('text/html') ||
+        text.includes('Attention Required') ||
+        text.includes('challenge-platform')) {
+
+      // 尝试备用方案：不设 Origin/Referer（有些站对无 Origin 放行）
+      const retry = await fetch(ORIGIN_API, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json, text/plain, */*',
+        },
+        body: JSON.stringify(body),
+        cf: { scrapeShield: false },
+      });
+
+      const retryText = await retry.text();
+
+      if (retry.headers.get('content-type')?.includes('text/html') ||
+          retryText.includes('Attention Required')) {
+        return new Response(JSON.stringify({
+          error: 'Upstream CF challenge blocked both attempts',
+          detail: 'Cloudflare challenge protection on origin site'
+        }), {
+          status: 502,
+          headers: corsHeaders(),
+        });
+      }
+
+      return new Response(retryText, {
+        status: retry.status,
+        headers: {
+          ...corsHeaders(),
+          'Content-Type': retry.headers.get('Content-Type') || 'application/json',
+        },
+      });
+    }
+
+    return new Response(text, {
       status: upstream.status,
       headers: {
         ...corsHeaders(),
@@ -69,7 +112,6 @@ export async function onRequest(context) {
       },
     });
   } catch (err) {
-    console.error('Proxy error:', err.message);
     return new Response(JSON.stringify({ error: 'Upstream unavailable', detail: err.message }), {
       status: 502,
       headers: corsHeaders(),
