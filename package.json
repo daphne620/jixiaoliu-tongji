@@ -1,0 +1,12 @@
+{
+  "name": "jixiaoliu-cf",
+  "private": true,
+  "description": "济小六 Tongji Student Guide - Cloudflare Pages + Functions",
+  "scripts": {
+    "deploy": "wrangler pages deploy public",
+    "dev": "wrangler pages dev public"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
